@@ -115,6 +115,13 @@
   .thumb:active{transform:scale(.97)}
   .thumb img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
   .thumb.editing{border-color:var(--warn);border-width:2px}
+  .thumb.sel{border-color:var(--acc);border-width:2px}
+  .thumb .cp,.thumb .dl{position:absolute;top:3px;width:17px;height:17px;border:none;padding:0;
+    border-radius:5px;background:rgba(20,20,20,.62);color:#fff;font-size:10px;line-height:1;
+    cursor:pointer;display:none}
+  .thumb .cp{right:23px}
+  .thumb .dl{right:43px;cursor:grab}
+  .thumb:hover .cp,.thumb:hover .dl{display:block}
   .thumb .e{position:absolute;top:3px;left:3px;width:17px;height:17px;border:none;
     border-radius:5px;background:rgba(20,20,20,.62);color:#fff;font-size:10px;line-height:1;
     cursor:pointer;display:none;padding:0}
@@ -462,7 +469,7 @@ $("file").onchange=e=>{readFile(e.target.files[0]);e.target.value=""};
 addEventListener("dragover",e=>{
   if(e.dataTransfer&&[...(e.dataTransfer.types||[])].includes("Files"))e.preventDefault();
 });
-addEventListener("dragstart",e=>e.preventDefault());
+addEventListener("dragstart",e=>{if(!(e.target.closest&&e.target.closest(".dl")))e.preventDefault()});
 addEventListener("selectstart",e=>{if(e.target.tagName!=="INPUT")e.preventDefault()});   // 快速连点时不选中文字、不弹复制框
 addEventListener("drop",e=>{
   const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
@@ -1375,6 +1382,10 @@ function undo(){
 /* ================= 键盘 ================= */
 addEventListener("keydown",e=>{
   if(e.target.tagName==="INPUT")return;
+  if(libSel&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="c"){
+    e.preventDefault();copyLibItem(library.find(x=>x.id===libSel));return;
+  }
+  if(libSel&&e.key==="Escape")selectLib(null);
   if(view==="collage"){
     const k2=e.key.toLowerCase();
     if((e.metaKey||e.ctrlKey)&&k2==="s"){e.preventDefault();saveProject();return}
@@ -1600,6 +1611,27 @@ function setView(v){
   buildBar();
 }
 // 素材名：组名-序号，序号按组里的先后自动排，删掉一件后面的会往前补
+let libSel=null;          // 素材库里选中的那一件（id）
+function fileSafe(t){return String(t).replace(/[\\/:*?"<>|]/g,"_").trim()||"素材"}
+function selectLib(id){
+  libSel=id;
+  $("libs").querySelectorAll(".thumb").forEach(el=>{
+    const it=library[+el.dataset.i];el.classList.toggle("sel",!!it&&it.id===id)});
+}
+// 复制成 PNG 图片：PowerPoint、Word、聊天软件里都能直接粘贴，透明背景保留
+async function copyLibItem(it){
+  if(!it)return;
+  try{
+    const blob=new Blob([dataURLBytes(it.src)],{type:"image/png"});
+    await navigator.clipboard.write([new ClipboardItem({"image/png":blob})]);
+    toast("已复制「"+itemName(it)+"」，可以粘到 PowerPoint 里");
+  }catch(err){toast("这个浏览器不允许写剪贴板，请用 ⇩ 下载")}
+}
+function downloadLibItem(it){
+  const a=document.createElement("a");
+  a.href=it.src;a.download=fileSafe(itemName(it))+".png";a.click();
+  toast("已下载「"+itemName(it)+".png」");
+}
 function itemName(it){
   const g=it.groupId&&groups[it.groupId];
   if(!g)return it.name||"素材";
@@ -1642,16 +1674,28 @@ function renderLib(){
     d.dataset.i=i;
     d.innerHTML=`<img src="${it.src}" alt="">`+
       (it.origin?`<button class="e" title="回到抠图，继续调整控点">✎</button>`:"")+
+      `<button class="dl" draggable="true" title="拖到文件夹或桌面存成 PNG，点一下就下载">⇩</button>`+
+      `<button class="cp" title="复制这张图，可以粘到 PowerPoint 里（Ctrl / Cmd + C 也行）">⧉</button>`+
       `<button class="x" title="从素材库删掉">×</button>`;
+    if(it.id===libSel)d.classList.add("sel");
     const nmEl=document.createElement("span");nmEl.className="nm";nmEl.textContent=itemName(it);
     d.appendChild(nmEl);
     if(it.origin){
       d.querySelector(".e").onclick=ev=>{ev.stopPropagation();editLibItem(i)};
       d.addEventListener("dblclick",()=>editLibItem(i));
     }
+    d.querySelector(".cp").onclick=ev=>{ev.stopPropagation();selectLib(it.id);copyLibItem(it)};
+    const dl=d.querySelector(".dl");
+    dl.onclick=ev=>{ev.stopPropagation();downloadLibItem(it)};
+    dl.addEventListener("dragstart",ev=>{    // Chrome / Edge：拖到文件夹里直接变成 名字-1.png
+      ev.dataTransfer.effectAllowed="copy";
+      ev.dataTransfer.setData("DownloadURL","image/png:"+fileSafe(itemName(it))+".png:"+it.src);
+    });
+    d.addEventListener("click",()=>selectLib(it.id));
     d.querySelector(".x").onclick=ev=>{
       ev.stopPropagation();
       const id=library[i].id;
+      if(libSel===id)libSel=null;
       library.splice(i,1);
       collage=collage.filter(c=>c.item!==id);
       renderLib();renderCollage();
@@ -1665,6 +1709,7 @@ function renderLib(){
   $("libx").style.display=library.length?"block":"none";
   syncCurName();
 }
+addEventListener("pointerdown",e=>{if(libSel&&!e.target.closest("#libs"))selectLib(null)});
 function syncCurName(){
   const g=curGroup&&groups[curGroup];
   $("cur").style.display=g?"block":"none";
@@ -1770,7 +1815,7 @@ function setCsel(i){
   });
 }
 function startLibDrag(e,i){
-  if(e.button!==0||e.target.classList.contains("x")||e.target.classList.contains("e"))return;
+  if(e.button!==0||e.target.closest("button"))return;   // 缩略图上的小按钮各管各的
   if(dragging)return;                    // 画布上正在拖东西时不抢
   e.preventDefault();
   const it=library[i];if(!it)return;
@@ -1971,7 +2016,7 @@ async function exportAll(){
   busy(true,"正在打包…");
   await new Promise(r=>setTimeout(r,20));
   try{
-    const safe=t=>String(t).replace(/[\\/:*?"<>|]/g,"_").trim()||"素材";
+    const safe=fileSafe;
     const root=dateName()+" 素材";
     const folders=new Map(),usedF=new Set(),usedP=new Set(),files=[];
     library.forEach(it=>{
@@ -2254,6 +2299,8 @@ function buildBar(){
       ["Shift 拖空白","框选多个控点，一起拖"],
       ["存入素材库","抠好一块收进左栏，图还留着，接着抠下一块"],
       ["灰色区域","这张图上已经存进素材库的部分"],
+      ["选中素材","点一下素材库里的缩略图，Ctrl / Cmd + C 复制，粘到 PowerPoint"],
+      ["⇩ 拖到文件夹","把缩略图上的 ⇩ 拖到文件夹里存成 PNG，点它就下载"],
       ["打包导出","左栏底部，一张图一个文件夹，名字-1.png…"],
       ["双击组名","给这张图的这组素材改名"],
       ["拼贴板","拖素材进去，右键调叠放顺序"],
